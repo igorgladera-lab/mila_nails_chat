@@ -3423,7 +3423,7 @@
       const durTexto = dur > 0 ? formatarDuracao(dur) : "--:--";
 
       const audioTag = (temUrl || srcLocal)
-        ? `<audio preload="none" data-src="${escapeHtml(src)}" data-path="${escapeHtml(m.media_url || '')}" data-duration="${dur}"></audio>`
+        ? `<audio preload="auto" data-src="${escapeHtml(src)}" data-path="${escapeHtml(m.media_url || '')}" data-duration="${dur}"></audio>`
         : `<div style="font-size:12px;color:var(--muted);">Áudio indisponível</div>`;
 
       const barras = gerarBarrasOnda(m.id || "x");

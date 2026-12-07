@@ -1,10 +1,11 @@
 // =========================================================
 // Service Worker do Mila Whats
-// v1.9.0 — heartbeat com endpoint correto + cache de mídia
+// v1.9.6 — network-first para áudio (evita corte por cache incompleto)
+// + heartbeat com endpoint correto + cache de mídia
 // + deep-link alinhado com #conversa= (pushState do index)
 // =========================================================
 
-const VERSAO_SW = "1.9.1";
+const VERSAO_SW = "1.9.6";
 const CACHE_MIDIA = "mila-media-" + VERSAO_SW;
 const CACHE_PWA = "mila-pwa-" + VERSAO_SW;
 
@@ -51,7 +52,13 @@ self.addEventListener("fetch", (event) => {
   }catch(e){ return; }
 
   if(ehMidiaStorage(url)){
-    event.respondWith(cacheFirstMidia(req));
+    // Áudio: network-first (evita servir cache incompleto que causa corte aleatório)
+    // Imagem: cache-first (ok, arquivo completo)
+    if(ehAudioStorage(url)){
+      event.respondWith(networkFirstMidia(req));
+    } else {
+      event.respondWith(cacheFirstMidia(req));
+    }
     return;
   }
   if(ehEndpointMediaUrl(url)){
@@ -66,6 +73,13 @@ self.addEventListener("fetch", (event) => {
 
 function ehMidiaStorage(url){
   return url.hostname.endsWith(".supabase.co") && url.pathname.includes("/storage/");
+}
+function ehAudioStorage(url){
+  if(!ehMidiaStorage(url)) return false;
+  const p = url.pathname.toLowerCase();
+  return p.endsWith(".ogg") || p.endsWith(".opus") || p.endsWith(".webm") ||
+         p.endsWith(".mp3") || p.endsWith(".m4a") || p.endsWith(".aac") ||
+         p.endsWith(".mp4") || p.includes("/audio") || p.includes("voice");
 }
 function ehEndpointMediaUrl(url){
   return url.pathname.endsWith("/media-url");
@@ -101,6 +115,41 @@ async function cacheFirstMidia(request){
     return resp;
   }catch(err){
     return new Response("Mídia indisponível offline", {
+      status: 504,
+      headers: { "Content-Type": "text/plain; charset=utf-8" }
+    });
+  }
+}
+
+// Network-first para áudio: evita servir cache incompleto (causa de corte aleatório)
+async function networkFirstMidia(request){
+  const urlNorm = new URL(request.url);
+  urlNorm.search = "";
+  const chave = new Request(urlNorm.toString(), { method: "GET" });
+  const cache = await caches.open(CACHE_MIDIA);
+
+  try{
+    const resp = await fetch(request);
+    if(resp.ok){
+      // Só cacheia se a resposta parece completa (tem content-length e body)
+      const cl = resp.headers.get("content-length");
+      if(cl && parseInt(cl, 10) > 500){
+        cache.put(chave, resp.clone()).catch(() => {});
+        salvarTimestamp(chave.url).catch(() => {});
+      }
+      return resp;
+    }
+    // Se a rede falhou com status ruim, tenta o cache
+    const cached = await cache.match(chave);
+    if(cached) return cached;
+    return resp;
+  }catch(err){
+    const cached = await cache.match(chave);
+    if(cached){
+      atualizarTimestampUso(chave.url).catch(() => {});
+      return cached;
+    }
+    return new Response("Áudio indisponível offline", {
       status: 504,
       headers: { "Content-Type": "text/plain; charset=utf-8" }
     });
@@ -273,26 +322,18 @@ self.addEventListener("push", (event) => {
             return;
           }
 
-          const ackToken = data.ackToken || "";
-
-			if(!ackToken){
-			  console.warn("[sw] heartbeat sem ackToken no payload");
-			  return;
-			}
-
-			const url = backendUrl.replace(/\/+$/, "") + "/push/ack";
-			const resp = await fetch(url, {
-			  method: "POST",
-			  headers: {
-				"Content-Type": "application/json",
-				"x-api-key": apiKey
-			  },
-			  body: JSON.stringify({
-				endpoint: endpoint,
-				ackToken: ackToken,
-				ts: data.ts || Date.now()
-			  })
-			});
+          const url = backendUrl.replace(/\/+$/, "") + "/push/ack";
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-key": apiKey
+            },
+            body: JSON.stringify({
+              endpoint: endpoint,
+              ts: data.ts || Date.now()
+            })
+          });
 
           if(resp.ok){
             console.log("[sw] heartbeat ack enviado para", endpoint.slice(0, 60) + "...");
