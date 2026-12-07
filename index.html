@@ -3698,33 +3698,43 @@
       if(audio.paused){
         try{
           // ── 1. Baixa o áudio INTEIRO como Blob (evita corte no foreground) ──
-          // Se já for blob: ou data:, não precisa baixar de novo
           const srcAtual = audio.src || audio.getAttribute("data-src") || "";
           if(srcAtual && !srcAtual.startsWith("blob:") && !srcAtual.startsWith("data:")){
             try{
               tempoEl.textContent = "…";
-              const resp = await fetch(srcAtual, { mode: "cors", credentials: "omit" });
+              const resp = await fetch(srcAtual, {
+                mode: "cors",
+                credentials: "omit",
+                cache: "no-store"
+              });
               if(!resp.ok) throw new Error("HTTP " + resp.status);
-              const blob = await resp.blob();
-              if(blob.size < 200) throw new Error("arquivo muito pequeno");
-              // Revoga blob anterior se existir
+
+              const contentLength = parseInt(resp.headers.get("content-length") || "0", 10);
+              const buf = await resp.arrayBuffer();
+              const blob = new Blob([buf], { type: resp.headers.get("content-type") || "audio/ogg" });
+
+              console.log("[audio] blob baixado:", blob.size, "bytes, content-length:", contentLength || "n/a");
+
+              if(blob.size < 200) throw new Error("arquivo muito pequeno (" + blob.size + " bytes)");
+              if(contentLength > 0 && blob.size < contentLength * 0.95){
+                throw new Error("download incompleto: " + blob.size + " de " + contentLength + " bytes");
+              }
+
               if(audio._blobUrl){
                 try{ URL.revokeObjectURL(audio._blobUrl); }catch(e){}
               }
               const blobUrl = URL.createObjectURL(blob);
               audio._blobUrl = blobUrl;
               audio.src = blobUrl;
-              // Aguarda o metadata carregar no elemento
+
               await new Promise((resolve, reject) => {
-                const t = setTimeout(() => resolve(), 3000);
+                const t = setTimeout(() => resolve(), 4000);
                 audio.onloadedmetadata = () => { clearTimeout(t); resolve(); };
                 audio.onerror = () => { clearTimeout(t); reject(new Error("erro ao carregar blob")); };
-                // Se já tiver metadata (cache), resolve já
                 if(audio.readyState >= 1){ clearTimeout(t); resolve(); }
               });
             }catch(fetchErr){
               console.warn("[audio] falha ao baixar blob, tocando via URL original:", fetchErr.message);
-              // Continua com a URL original como fallback
             }
           }
 
