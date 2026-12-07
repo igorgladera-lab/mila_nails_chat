@@ -3683,6 +3683,9 @@
       const wrap = btnPlay.closest(".audio-player");
       const bubble = wrap ? wrap.closest(".chat-bubble") : null;
       let audio = bubble ? bubble.querySelector("audio") : null;
+      if(!audio && state.audioPlayerAtivo && state.audioPlayerAtivo.wrap === wrap){
+        audio = state.audioPlayerAtivo.audio;
+      }
       const btn = btnPlay;
       const iconPlay = btn.querySelector('[data-icon="play"]');
       const iconPause = btn.querySelector('[data-icon="pause"]');
@@ -3724,9 +3727,14 @@
         if(iconPause) iconPause.style.display = "";
       };
 
-      // Se este áudio já está ativo e tocando -> PAUSA
-      if(!audio.paused){
-        try{ audio.pause(); }catch(e){}
+      // Se este áudio já está ativo e tocando (ou marcado como ativo) -> PAUSA
+      const estaTocando = !audio.paused && !audio.ended;
+      const ehOAtivo = !!(state.audioPlayerAtivo && (state.audioPlayerAtivo.audio === audio || state.audioPlayerAtivo.wrap === wrap));
+      if(estaTocando || (ehOAtivo && !audio.ended)){
+        try{
+          audio._pausadoPeloUsuario = true;
+          audio.pause();
+        }catch(e){}
         setPlayIcon();
         return;
       }
@@ -3822,8 +3830,9 @@
         };
 
         audio.onpause = () => {
-          if(!audio.ended){
-            setPlayIcon();
+          setPlayIcon();
+          if(!audio.ended && state.audioPlayerAtivo && state.audioPlayerAtivo.audio === audio){
+            state.audioPlayerAtivo = null;
           }
         };
 
@@ -3862,6 +3871,7 @@
           }
         };
 
+        audio._pausadoPeloUsuario = false;
         await audio.play();
         setPauseIcon();
         state.audioPlayerAtivo = { audio, btnPlay: btn, wrap };
@@ -4034,7 +4044,10 @@
       state.erroConversa = err.message || "Erro desconhecido";
     }finally{
       state.carregandoConversa = false;
-      if(state.telefoneAtual) renderConversa();
+      const temAudioTocando = !!(state.audioPlayerAtivo && state.audioPlayerAtivo.audio && !state.audioPlayerAtivo.audio.paused && !state.audioPlayerAtivo.audio.ended);
+      if(state.telefoneAtual && (!silencioso || !temAudioTocando)){
+        renderConversa();
+      }
     }
   }
 
