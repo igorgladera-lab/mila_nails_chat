@@ -3423,7 +3423,7 @@
       const durTexto = dur > 0 ? formatarDuracao(dur) : "--:--";
 
       const audioTag = (temUrl || srcLocal)
-        ? `<audio preload="none" data-src="${escapeHtml(src)}" data-path="${escapeHtml(m.media_url || '')}"></audio>`
+        ? `<audio preload="none" data-src="${escapeHtml(src)}" data-path="${escapeHtml(m.media_url || '')}" data-duration="${dur}"></audio>`
         : `<div style="font-size:12px;color:var(--muted);">Áudio indisponível</div>`;
 
       const barras = gerarBarrasOnda(m.id || "x");
@@ -3431,7 +3431,7 @@
       return `
         <div class="chat-msg ${classe}" data-msg-id="${escapeHtml(m.id || "")}">
           <div class="chat-bubble bubble-audio${erro}">
-            <div class="audio-player" data-audio-id="${escapeHtml(m.id || "")}">
+            <div class="audio-player" data-audio-id="${escapeHtml(m.id || "")}" data-duration="${dur}">
               <button class="btn-play" type="button" data-play="${escapeHtml(m.id || "")}">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" data-icon="play">
                   <path d="M8 5v14l11-7z"/>
@@ -3697,11 +3697,18 @@
           iconPause.style.display = "";
           state.audioPlayerAtivo = { audio, btnPlay: btn, wrap };
 
+          // Prioriza duração do banco (media_duration) quando o header OGG
+          // reporta valor inflado (ex: 21:36 em vez de ~0:27)
+          const durBanco = Number(wrap.getAttribute("data-duration") || audio.getAttribute("data-duration") || 0) || 0;
+
           audio.ontimeupdate = () => {
-            const dur = audio.duration || 0;
+            let dur = audio.duration || 0;
+            if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
+              dur = durBanco;
+            }
             const cur = audio.currentTime || 0;
             if(dur > 0){
-              const pct = cur / dur;
+              const pct = Math.min(1, cur / dur);
               const barras = onda.querySelectorAll(".barra");
               const ativas = Math.floor(pct * barras.length);
               barras.forEach((b, i) => {
@@ -3716,7 +3723,10 @@
             iconPlay.style.display = "";
             iconPause.style.display = "none";
             onda.querySelectorAll(".barra").forEach(b => b.classList.remove("ativa"));
-            const dur = audio.duration || 0;
+            let dur = audio.duration || 0;
+            if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
+              dur = durBanco;
+            }
             tempoEl.textContent = dur > 0 ? formatarDuracao(dur) : "--:--";
             state.audioPlayerAtivo = null;
           };
@@ -4623,7 +4633,8 @@
     configurarListenersTema();
     atualizarTemaUI();
 
-    console.log("[boot] Mila Whats v1.9.5b iniciando — deviceId:", state.deviceId);
+    console.log("[boot] Mila Whats v1.9.6 iniciando — deviceId:", state.deviceId);
+
 
     try{
       if(!history.state){
