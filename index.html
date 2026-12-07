@@ -3816,7 +3816,13 @@
             });
           }
           if(tempoEl){
-            tempoEl.textContent = formatarDuracao(cur);
+            if(cur > 0 || !audio.paused){
+              tempoEl.textContent = formatarDuracao(cur);
+            } else if(dur > 0){
+              tempoEl.textContent = formatarDuracao(dur);
+            } else {
+              tempoEl.textContent = "0:00";
+            }
           }
           try{
             if("mediaSession" in navigator && dur > 0){
@@ -4279,7 +4285,7 @@
 
       recorder.onstop = () => {};
 
-      recorder.start();
+      recorder.start(250);
 
       document.getElementById("chatInputBar").classList.add("gravando");
       atualizarTempoGravacao();
@@ -4369,6 +4375,11 @@
     }
 
     const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+
+    if(!blob || blob.size < 500){
+      alert("Gravação vazia ou muito curta. Tente novamente.");
+      return;
+    }
 
     if(blob.size > LIMITE_AUDIO){
       alert("Áudio acima de 16 MB. Grave um mais curto.");
