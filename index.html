@@ -3641,8 +3641,13 @@
         state.audioPlayerAtivo.audio.pause();
         state.audioPlayerAtivo.audio.currentTime = 0;
       }catch(e){}
-      state.audioPlayerAtivo.btnPlay.querySelector('[data-icon="play"]').style.display = "";
-      state.audioPlayerAtivo.btnPlay.querySelector('[data-icon="pause"]').style.display = "none";
+      try{
+        state.audioPlayerAtivo.btnPlay.querySelector('[data-icon="play"]').style.display = "";
+        state.audioPlayerAtivo.btnPlay.querySelector('[data-icon="pause"]').style.display = "none";
+      }catch(e){}
+      try{
+        if("mediaSession" in navigator) navigator.mediaSession.metadata = null;
+      }catch(e){}
       state.audioPlayerAtivo = null;
     }
   }
@@ -3683,7 +3688,7 @@
       const onda = wrap.querySelector(".onda");
       const tempoEl = wrap.querySelector(".tempo");
 
-      if(!audio || !audio.src){
+      if(!audio){
         alert("Áudio ainda carregando...");
         return;
       }
@@ -3692,14 +3697,62 @@
 
       if(audio.paused){
         try{
+          // ── 1. Baixa o áudio INTEIRO como Blob (evita corte no foreground) ──
+          // Se já for blob: ou data:, não precisa baixar de novo
+          const srcAtual = audio.src || audio.getAttribute("data-src") || "";
+          if(srcAtual && !srcAtual.startsWith("blob:") && !srcAtual.startsWith("data:")){
+            try{
+              tempoEl.textContent = "…";
+              const resp = await fetch(srcAtual, { mode: "cors", credentials: "omit" });
+              if(!resp.ok) throw new Error("HTTP " + resp.status);
+              const blob = await resp.blob();
+              if(blob.size < 200) throw new Error("arquivo muito pequeno");
+              // Revoga blob anterior se existir
+              if(audio._blobUrl){
+                try{ URL.revokeObjectURL(audio._blobUrl); }catch(e){}
+              }
+              const blobUrl = URL.createObjectURL(blob);
+              audio._blobUrl = blobUrl;
+              audio.src = blobUrl;
+              // Aguarda o metadata carregar no elemento
+              await new Promise((resolve, reject) => {
+                const t = setTimeout(() => resolve(), 3000);
+                audio.onloadedmetadata = () => { clearTimeout(t); resolve(); };
+                audio.onerror = () => { clearTimeout(t); reject(new Error("erro ao carregar blob")); };
+                // Se já tiver metadata (cache), resolve já
+                if(audio.readyState >= 1){ clearTimeout(t); resolve(); }
+              });
+            }catch(fetchErr){
+              console.warn("[audio] falha ao baixar blob, tocando via URL original:", fetchErr.message);
+              // Continua com a URL original como fallback
+            }
+          }
+
+          // ── 2. Toca ──
           await audio.play();
           iconPlay.style.display = "none";
           iconPause.style.display = "";
           state.audioPlayerAtivo = { audio, btnPlay: btn, wrap };
 
-          // Prioriza duração do banco (media_duration) quando o header OGG
-          // reporta valor inflado (ex: 21:36 em vez de ~0:27)
+          // Prioriza duração do banco quando o header OGG está inflado
           const durBanco = Number(wrap.getAttribute("data-duration") || audio.getAttribute("data-duration") || 0) || 0;
+
+          // ── 3. Media Session (Android trata como mídia real, mesmo com app aberto) ──
+          try{
+            if("mediaSession" in navigator){
+              navigator.mediaSession.metadata = new MediaMetadata({
+                title: "Mensagem de voz",
+                artist: "Mila Whats",
+                album: "Chat"
+              });
+              navigator.mediaSession.setActionHandler("play", () => { audio.play().catch(()=>{}); });
+              navigator.mediaSession.setActionHandler("pause", () => { audio.pause(); });
+              navigator.mediaSession.setActionHandler("stop", () => {
+                audio.pause();
+                audio.currentTime = 0;
+              });
+            }
+          }catch(msErr){}
 
           audio.ontimeupdate = () => {
             let dur = audio.duration || 0;
@@ -3717,6 +3770,16 @@
               });
               tempoEl.textContent = formatarDuracao(cur);
             }
+            // Atualiza posição na Media Session
+            try{
+              if("mediaSession" in navigator && dur > 0){
+                navigator.mediaSession.setPositionState({
+                  duration: dur,
+                  playbackRate: 1,
+                  position: Math.min(cur, dur)
+                });
+              }
+            }catch(e){}
           };
 
           audio.onended = () => {
@@ -3729,9 +3792,24 @@
             }
             tempoEl.textContent = dur > 0 ? formatarDuracao(dur) : "--:--";
             state.audioPlayerAtivo = null;
+            try{
+              if("mediaSession" in navigator){
+                navigator.mediaSession.metadata = null;
+              }
+            }catch(e){}
+          };
+
+          audio.onerror = () => {
+            iconPlay.style.display = "";
+            iconPause.style.display = "none";
+            tempoEl.textContent = durBanco > 0 ? formatarDuracao(durBanco) : "--:--";
+            state.audioPlayerAtivo = null;
           };
         }catch(err){
+          console.error("[audio] play error:", err);
           alert("Não foi possível tocar o áudio.");
+          iconPlay.style.display = "";
+          iconPause.style.display = "none";
         }
       } else {
         audio.pause();
@@ -4633,7 +4711,8 @@
     configurarListenersTema();
     atualizarTemaUI();
 
-    console.log("[boot] Mila Whats v1.9.6 iniciando — deviceId:", state.deviceId);
+    console.log("[boot] Mila Whats v1.9.7 iniciando — deviceId:", state.deviceId);
+
 
 
     try{
