@@ -3431,7 +3431,7 @@
       return `
         <div class="chat-msg ${classe}" data-msg-id="${escapeHtml(m.id || "")}">
           <div class="chat-bubble bubble-audio${erro}">
-            <div class="audio-player" data-audio-id="${escapeHtml(m.id || "")}" data-duration="${dur}">
+            <div class="audio-player" data-audio-id="${escapeHtml(m.id || "")}" data-duration="${dur}" data-path="${escapeHtml(m.media_url || "")}" data-src="${escapeHtml(src)}">
               <button class="btn-play" type="button" data-play="${escapeHtml(m.id || "")}">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" data-icon="play">
                   <path d="M8 5v14l11-7z"/>
@@ -3681,150 +3681,216 @@
     const btnPlay = e.target.closest(".btn-play");
     if(btnPlay){
       const wrap = btnPlay.closest(".audio-player");
-      const audio = wrap.parentElement.querySelector("audio");
+      const bubble = wrap ? wrap.closest(".chat-bubble") : null;
+      let audio = bubble ? bubble.querySelector("audio") : null;
       const btn = btnPlay;
       const iconPlay = btn.querySelector('[data-icon="play"]');
       const iconPause = btn.querySelector('[data-icon="pause"]');
-      const onda = wrap.querySelector(".onda");
-      const tempoEl = wrap.querySelector(".tempo");
+      const onda = wrap ? wrap.querySelector(".onda") : null;
+      const tempoEl = wrap ? wrap.querySelector(".tempo") : null;
 
-      if(!audio){
-        alert("Áudio ainda carregando...");
+      if(!wrap || !bubble){
         return;
       }
 
+      if(!audio){
+        const pathAttr = wrap.getAttribute("data-path") || "";
+        const srcAttr = wrap.getAttribute("data-src") || "";
+        const durAttr = wrap.getAttribute("data-duration") || "0";
+        if(pathAttr || srcAttr){
+          audio = document.createElement("audio");
+          audio.preload = "auto";
+          if(srcAttr) audio.setAttribute("data-src", srcAttr);
+          if(pathAttr) audio.setAttribute("data-path", pathAttr);
+          audio.setAttribute("data-duration", durAttr);
+          bubble.insertBefore(audio, wrap.nextSibling);
+        }
+      }
+
+      if(!audio){
+        alert("Áudio indisponível.");
+        return;
+      }
+
+      const durBanco = Number((wrap && wrap.getAttribute("data-duration")) || audio.getAttribute("data-duration") || 0) || 0;
+
+      const setPlayIcon = () => {
+        if(iconPlay) iconPlay.style.display = "";
+        if(iconPause) iconPause.style.display = "none";
+      };
+
+      const setPauseIcon = () => {
+        if(iconPlay) iconPlay.style.display = "none";
+        if(iconPause) iconPause.style.display = "";
+      };
+
+      // Se este áudio já está ativo e tocando -> PAUSA
+      if(!audio.paused){
+        try{ audio.pause(); }catch(e){}
+        setPlayIcon();
+        return;
+      }
+
+      // Para qualquer outro áudio que esteja tocando
       pararAudioAtivo(wrap);
 
-      if(audio.paused){
-        try{
-          // ── 1. Baixa o áudio INTEIRO como Blob (evita corte no foreground) ──
-          const srcAtual = audio.src || audio.getAttribute("data-src") || "";
-          if(srcAtual && !srcAtual.startsWith("blob:") && !srcAtual.startsWith("data:")){
-            try{
-              tempoEl.textContent = "…";
-              const resp = await fetch(srcAtual, {
-                mode: "cors",
-                credentials: "omit",
-                cache: "no-store"
-              });
-              if(!resp.ok) throw new Error("HTTP " + resp.status);
+      // Se já tem src carregado (ex.: blob ou URL) e não terminou, continua / toca direto
+      try{
+        let srcAtual = audio.currentSrc || audio.src || audio.getAttribute("data-src") || "";
+        const pathAtual = audio.getAttribute("data-path") || "";
 
-              const contentLength = parseInt(resp.headers.get("content-length") || "0", 10);
-              const buf = await resp.arrayBuffer();
-              const blob = new Blob([buf], { type: resp.headers.get("content-type") || "audio/ogg" });
+        if((!srcAtual || srcAtual === window.location.href) && pathAtual){
+          if(tempoEl) tempoEl.textContent = "…";
+          const signed = await obterUrlAssinada(pathAtual);
+          if(signed){
+            srcAtual = signed;
+            audio.setAttribute("data-src", signed);
+            audio.src = signed;
+          }
+        }
 
-              console.log("[audio] blob baixado:", blob.size, "bytes, content-length:", contentLength || "n/a");
+        if(srcAtual && srcAtual !== window.location.href && !srcAtual.startsWith("blob:") && !srcAtual.startsWith("data:")){
+          try{
+            if(tempoEl) tempoEl.textContent = "…";
+            const resp = await fetch(srcAtual, {
+              mode: "cors",
+              credentials: "omit",
+              cache: "no-store"
+            });
+            if(!resp.ok) throw new Error("HTTP " + resp.status);
 
-              if(blob.size < 200) throw new Error("arquivo muito pequeno (" + blob.size + " bytes)");
-              if(contentLength > 0 && blob.size < contentLength * 0.95){
-                throw new Error("download incompleto: " + blob.size + " de " + contentLength + " bytes");
-              }
+            const contentLength = parseInt(resp.headers.get("content-length") || "0", 10);
+            const buf = await resp.arrayBuffer();
+            const mimeResp = resp.headers.get("content-type") || audio.getAttribute("data-mime") || "audio/ogg";
+            const blob = new Blob([buf], { type: mimeResp });
 
-              if(audio._blobUrl){
-                try{ URL.revokeObjectURL(audio._blobUrl); }catch(e){}
-              }
-              const blobUrl = URL.createObjectURL(blob);
-              audio._blobUrl = blobUrl;
-              audio.src = blobUrl;
+            if(blob.size < 200) throw new Error("arquivo muito pequeno (" + blob.size + " bytes)");
+            if(contentLength > 0 && blob.size < contentLength * 0.95){
+              throw new Error("download incompleto: " + blob.size + " de " + contentLength + " bytes");
+            }
 
-              await new Promise((resolve, reject) => {
-                const t = setTimeout(() => resolve(), 4000);
-                audio.onloadedmetadata = () => { clearTimeout(t); resolve(); };
-                audio.onerror = () => { clearTimeout(t); reject(new Error("erro ao carregar blob")); };
-                if(audio.readyState >= 1){ clearTimeout(t); resolve(); }
-              });
-            }catch(fetchErr){
-              console.warn("[audio] falha ao baixar blob, tocando via URL original:", fetchErr.message);
+            if(audio._blobUrl){
+              try{ URL.revokeObjectURL(audio._blobUrl); }catch(e){}
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            audio._blobUrl = blobUrl;
+            audio.src = blobUrl;
+
+            await new Promise((resolve) => {
+              const t = setTimeout(() => resolve(), 5000);
+              const done = () => { clearTimeout(t); resolve(); };
+              audio.addEventListener("loadedmetadata", done, { once: true });
+              audio.addEventListener("canplay", done, { once: true });
+              audio.addEventListener("error", done, { once: true });
+              if(audio.readyState >= 1) done();
+            });
+          }catch(fetchErr){
+            console.warn("[audio] falha ao baixar blob, tocando via URL original:", fetchErr.message);
+            if(srcAtual && srcAtual !== window.location.href && audio.src !== srcAtual){
+              audio.src = srcAtual;
             }
           }
-
-          // ── 2. Toca ──
-          await audio.play();
-          iconPlay.style.display = "none";
-          iconPause.style.display = "";
-          state.audioPlayerAtivo = { audio, btnPlay: btn, wrap };
-
-          // Prioriza duração do banco quando o header OGG está inflado
-          const durBanco = Number(wrap.getAttribute("data-duration") || audio.getAttribute("data-duration") || 0) || 0;
-
-          // ── 3. Media Session (Android trata como mídia real, mesmo com app aberto) ──
-          try{
-            if("mediaSession" in navigator){
-              navigator.mediaSession.metadata = new MediaMetadata({
-                title: "Mensagem de voz",
-                artist: "Mila Whats",
-                album: "Chat"
-              });
-              navigator.mediaSession.setActionHandler("play", () => { audio.play().catch(()=>{}); });
-              navigator.mediaSession.setActionHandler("pause", () => { audio.pause(); });
-              navigator.mediaSession.setActionHandler("stop", () => {
-                audio.pause();
-                audio.currentTime = 0;
-              });
-            }
-          }catch(msErr){}
-
-          audio.ontimeupdate = () => {
-            let dur = audio.duration || 0;
-            if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
-              dur = durBanco;
-            }
-            const cur = audio.currentTime || 0;
-            if(dur > 0){
-              const pct = Math.min(1, cur / dur);
-              const barras = onda.querySelectorAll(".barra");
-              const ativas = Math.floor(pct * barras.length);
-              barras.forEach((b, i) => {
-                if(i <= ativas) b.classList.add("ativa");
-                else b.classList.remove("ativa");
-              });
-              tempoEl.textContent = formatarDuracao(cur);
-            }
-            // Atualiza posição na Media Session
-            try{
-              if("mediaSession" in navigator && dur > 0){
-                navigator.mediaSession.setPositionState({
-                  duration: dur,
-                  playbackRate: 1,
-                  position: Math.min(cur, dur)
-                });
-              }
-            }catch(e){}
-          };
-
-          audio.onended = () => {
-            iconPlay.style.display = "";
-            iconPause.style.display = "none";
-            onda.querySelectorAll(".barra").forEach(b => b.classList.remove("ativa"));
-            let dur = audio.duration || 0;
-            if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
-              dur = durBanco;
-            }
-            tempoEl.textContent = dur > 0 ? formatarDuracao(dur) : "--:--";
-            state.audioPlayerAtivo = null;
-            try{
-              if("mediaSession" in navigator){
-                navigator.mediaSession.metadata = null;
-              }
-            }catch(e){}
-          };
-
-          audio.onerror = () => {
-            iconPlay.style.display = "";
-            iconPause.style.display = "none";
-            tempoEl.textContent = durBanco > 0 ? formatarDuracao(durBanco) : "--:--";
-            state.audioPlayerAtivo = null;
-          };
-        }catch(err){
-          console.error("[audio] play error:", err);
-          alert("Não foi possível tocar o áudio.");
-          iconPlay.style.display = "";
-          iconPause.style.display = "none";
         }
-      } else {
-        audio.pause();
-        iconPlay.style.display = "";
-        iconPause.style.display = "none";
+
+        audio.ontimeupdate = () => {
+          let dur = audio.duration || 0;
+          if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
+            dur = durBanco;
+          }
+          const cur = audio.currentTime || 0;
+          if(dur > 0 && onda){
+            const pct = Math.min(1, cur / dur);
+            const barras = onda.querySelectorAll(".barra");
+            const ativas = Math.floor(pct * barras.length);
+            barras.forEach((b, i) => {
+              if(i <= ativas) b.classList.add("ativa");
+              else b.classList.remove("ativa");
+            });
+          }
+          if(tempoEl){
+            tempoEl.textContent = formatarDuracao(cur);
+          }
+          try{
+            if("mediaSession" in navigator && dur > 0){
+              navigator.mediaSession.setPositionState({
+                duration: dur,
+                playbackRate: 1,
+                position: Math.min(cur, dur)
+              });
+            }
+          }catch(e){}
+        };
+
+        audio.onpause = () => {
+          if(!audio.ended){
+            setPlayIcon();
+          }
+        };
+
+        audio.onplay = () => {
+          setPauseIcon();
+        };
+
+        audio.onended = () => {
+          setPlayIcon();
+          if(onda){
+            onda.querySelectorAll(".barra").forEach(b => b.classList.remove("ativa"));
+          }
+          let dur = audio.duration || 0;
+          if(!isFinite(dur) || dur <= 0 || (durBanco > 0 && dur > durBanco * 2.5)){
+            dur = durBanco;
+          }
+          if(tempoEl){
+            tempoEl.textContent = dur > 0 ? formatarDuracao(dur) : "--:--";
+          }
+          try{ audio.currentTime = 0; }catch(e){}
+          if(state.audioPlayerAtivo && state.audioPlayerAtivo.audio === audio){
+            state.audioPlayerAtivo = null;
+          }
+          try{
+            if("mediaSession" in navigator) navigator.mediaSession.metadata = null;
+          }catch(e){}
+        };
+
+        audio.onerror = () => {
+          setPlayIcon();
+          if(tempoEl){
+            tempoEl.textContent = durBanco > 0 ? formatarDuracao(durBanco) : "--:--";
+          }
+          if(state.audioPlayerAtivo && state.audioPlayerAtivo.audio === audio){
+            state.audioPlayerAtivo = null;
+          }
+        };
+
+        await audio.play();
+        setPauseIcon();
+        state.audioPlayerAtivo = { audio, btnPlay: btn, wrap };
+
+        try{
+          if("mediaSession" in navigator){
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: "Mensagem de voz",
+              artist: "Mila Whats",
+              album: "Chat"
+            });
+            navigator.mediaSession.setActionHandler("play", () => {
+              audio.play().then(setPauseIcon).catch(()=>{});
+            });
+            navigator.mediaSession.setActionHandler("pause", () => {
+              audio.pause();
+              setPlayIcon();
+            });
+            navigator.mediaSession.setActionHandler("stop", () => {
+              audio.pause();
+              audio.currentTime = 0;
+              setPlayIcon();
+            });
+          }
+        }catch(msErr){}
+      }catch(err){
+        console.error("[audio] play error:", err);
+        alert("Não foi possível tocar o áudio.");
+        setPlayIcon();
       }
       return;
     }
